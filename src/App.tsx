@@ -18,7 +18,9 @@ import { listShares, shareLabel, type Share } from './lib/sharing';
 import { clearLocalEntries, cloudStore, localStore, sharedStore, type Store } from './lib/store';
 import { initialAuthLinkType, setRememberDevice, supabase } from './lib/supabase';
 import { atTime, clockTime, compareEntries, isoDate, toSeconds } from './lib/time';
-import { DEFAULT_SETTINGS, type Entry, type Settings } from './lib/types';
+import { inferDriveFrom, inferSite } from './lib/sites';
+import { DEFAULT_SETTINGS, makeEntry, type Entry, type Settings, type Site } from './lib/types';
+import { SitesSettings } from './components/SitesSettings';
 
 type Tab = 'today' | 'log' | 'reports' | 'lists' | 'settings';
 const TABS: [Tab, string][] = [['today', 'Today'], ['log', 'Log'], ['reports', 'Reports'], ['lists', 'Projects & Types'], ['settings', 'Settings']];
@@ -166,6 +168,7 @@ function Tracker({ store, userId, userEmail, demo, onLeaveDemo, viewing, shares,
   const [error, setError] = useState('');
   const [tab, setTabState] = useState<Tab>(readTab);
   const [editing, setEditing] = useState<Entry | null>(null);
+  const [sites, setSites] = useState<Site[]>([]);
   const [requesting, setRequesting] = useState(false);
 
   const setTab = (t: Tab) => {
@@ -175,9 +178,15 @@ function Tracker({ store, userId, userEmail, demo, onLeaveDemo, viewing, shares,
 
   const reload = useCallback(async () => {
     try {
-      const [list, s] = await Promise.all([store.list(), store.loadSettings()]);
+      const [list, s, siteList] = await Promise.all([
+        store.list(),
+        store.loadSettings(),
+        // Sites are extras: if they can't load (e.g. the database script hasn't been re-run), the log still works.
+        store.loadSites().catch(() => [] as Site[]),
+      ]);
       setEntries(list.sort(compareEntries));
       setSettings(s);
+      setSites(siteList);
       setError('');
     } catch (err) {
       setError(`Couldn't load your entries: ${(err as Error).message}`);
@@ -207,9 +216,17 @@ function Tracker({ store, userId, userEmail, demo, onLeaveDemo, viewing, shares,
   const now = useNow(running ? 1000 : 30_000);
   const projects = useMemo(() => uniqueSorted(entries.map((e) => e.project)), [entries]);
   const types = useMemo(() => uniqueSorted(entries.map((e) => e.type)), [entries]);
+  /** Every site name you've used or saved, for the Site / From / To suggestions. */
+  const siteNames = useMemo(
+    () => uniqueSorted([
+      settings.homeSite, settings.usualSite, ...sites.map((x) => x.name),
+      ...entries.flatMap((e) => [e.site, e.fromSite, e.toSite]),
+    ]),
+    [entries, sites, settings.homeSite, settings.usualSite],
+  );
   /** Entries saved without a project that have started, oldest first: the "fill in later" queue. */
   const needDetails = useMemo(
-    () => entries.filter((e) => !e.project.trim() && e.end !== null && atTime(e.date, e.start) <= now),
+    () => entries.filter((e) => !e.project.trim() && e.category === 'work' && e.end !== null && atTime(e.date, e.start) <= now),
     [entries, now],
   );
 
@@ -254,19 +271,40 @@ function Tracker({ store, userId, userEmail, demo, onLeaveDemo, viewing, shares,
   function quickNext() {
     const t = clockTime();
     if (running && running.date === isoDate() && running.start.slice(0, 5) === t) return; // tapped twice in the same minute
-    addEntry({ id: '', date: isoDate(), start: t, end: null, project: '', type: '', notes: '' });
+    const date = isoDate();
+    addEntry(makeEntry({ id: '', date, start: t, end: null, site: inferSite(entries, date, t, settings) }));
+  }
+
+  /** Ends what's running and starts a drive from where you are, then opens it so you can pick where you're going. */
+  function startDrive() {
+    const t = clockTime();
+    const date = isoDate();
+    const entry = makeEntry({
+      id: crypto.randomUUID(), date, start: t, end: null, project: 'Travel', type: 'Travel',
+      drive: true, fromSite: inferDriveFrom(entries, date, t, settings),
+    });
+    const changed: Entry[] = [entry];
+    if (running) changed.push({ ...running, end: t });
+    setPausedId(null);
+    persist(changed);
+    setEditing(entry);
   }
 
   /** Starts a new timer now with an earlier entry's project, type and notes (stopping the running one), e.g. back to a training after an interruption. */
   function resumeEntry(template: Entry) {
     const t = clockTime();
-    const details = { project: template.project, type: template.type, notes: template.notes };
+    const date = isoDate();
+    const details = {
+      project: template.project, type: template.type, notes: template.notes, category: template.category,
+      drive: template.drive, fromSite: template.fromSite, toSite: template.toSite,
+      site: template.drive ? '' : inferSite(entries, date, t, settings) || template.site,
+    };
     // Started this same minute (e.g. tapped Next, then Resume): just give the running entry these details.
     if (running && running.date === isoDate() && running.start.slice(0, 5) === t) {
       persist([{ ...running, ...details }]);
       return;
     }
-    addEntry({ id: '', date: isoDate(), start: t, end: null, ...details });
+    addEntry(makeEntry({ id: '', date, start: t, end: null, ...details }));
   }
 
   function stopRunning() {
@@ -297,6 +335,42 @@ function Tracker({ store, userId, userEmail, demo, onLeaveDemo, viewing, shares,
   function renameAll(field: 'project' | 'type', from: string, to: string) {
     const changed = entries.filter((e) => e[field] === from).map((e) => ({ ...e, [field]: to }));
     if (window.confirm(`Rename "${from}" to "${to}" on ${changed.length} entries?`)) persist(changed);
+  }
+
+  /** Renames a site everywhere: entries (site, from, to), its saved address and your settings. */
+  async function renameSite(from: string, to: string) {
+    const same = (v: string) => v.trim().toLowerCase() === from.trim().toLowerCase();
+    const changed = entries
+      .filter((e) => same(e.site) || same(e.fromSite) || same(e.toSite))
+      .map((e) => ({ ...e, site: same(e.site) ? to : e.site, fromSite: same(e.fromSite) ? to : e.fromSite, toSite: same(e.toSite) ? to : e.toSite }));
+    if (!window.confirm(`Rename site "${from}" to "${to}"${changed.length ? ` on ${changed.length} entries` : ''}?`)) return false;
+    if (changed.length) await persist(changed);
+    const saved = sites.find((x) => same(x.name));
+    if (saved) await saveSite({ name: to, address: saved.address }, saved.name);
+    if (same(settings.homeSite) || same(settings.usualSite)) {
+      await saveSettings({ ...settings, homeSite: same(settings.homeSite) ? to : settings.homeSite, usualSite: same(settings.usualSite) ? to : settings.usualSite });
+    }
+    return true;
+  }
+
+  async function saveSite(site: Site, oldName?: string) {
+    setSites((prev) => [...prev.filter((x) => x.name !== site.name && x.name !== oldName), site].sort((a, b) => a.name.localeCompare(b.name)));
+    try {
+      await store.saveSite(site, oldName);
+    } catch (err) {
+      setError(`Couldn't save the site: ${(err as Error).message}. If this keeps happening, re-run supabase/schema.sql.`);
+      reload();
+    }
+  }
+
+  async function removeSite(name: string) {
+    setSites((prev) => prev.filter((x) => x.name !== name));
+    try {
+      await store.removeSite(name);
+    } catch (err) {
+      setError(`Couldn't remove the site: ${(err as Error).message}`);
+      reload();
+    }
   }
 
   async function saveSettings(s: Settings) {
@@ -388,7 +462,7 @@ function Tracker({ store, userId, userEmail, demo, onLeaveDemo, viewing, shares,
         )}
         {loading ? <p className="empty">Loading your log…</p> : (
           <>
-            {shownTab === 'today' && <Today entries={entries} settings={settings} now={now} running={running} needDetails={needDetails} readOnly={readOnly} calendar={calendar.settings ? calendar : undefined} onAdd={addEntry} onNext={quickNext} paused={paused} onResume={resumeEntry} onPause={pauseRunning} onStop={stopRunning} onEdit={openEditor} />}
+            {shownTab === 'today' && <Today entries={entries} settings={settings} now={now} running={running} needDetails={needDetails} readOnly={readOnly} calendar={calendar.settings ? calendar : undefined} onAdd={addEntry} onNext={quickNext} paused={paused} onResume={resumeEntry} onPause={pauseRunning} onStop={stopRunning} onStartDrive={startDrive} onEdit={openEditor} sites={sites} />}
             {shownTab === 'log' && <Log entries={entries} settings={settings} now={now} projects={projects} types={types} onEdit={openEditor} />}
             {shownTab === 'reports' && <Reports entries={entries} settings={settings} now={now} />}
             {shownTab === 'lists' && <Lists entries={entries} onRename={readOnly ? undefined : renameAll} />}
@@ -405,6 +479,16 @@ function Tracker({ store, userId, userEmail, demo, onLeaveDemo, viewing, shares,
                 onClearBrowserData={clearBrowserData}
                 onSignOut={supabase ? () => { setRememberDevice(false); supabase!.auth.signOut(); } : undefined}
               >
+                <SitesSettings
+                  settings={settings}
+                  sites={sites}
+                  siteNames={siteNames}
+                  entries={entries}
+                  onSaveSettings={saveSettings}
+                  onSaveSite={saveSite}
+                  onRemoveSite={removeSite}
+                  onRenameSite={renameSite}
+                />
                 {calendarEnabled && supabase && userId && (
                   <CalendarSettingsCard client={supabase} userId={userId} calendar={calendar} />
                 )}
@@ -427,6 +511,7 @@ function Tracker({ store, userId, userEmail, demo, onLeaveDemo, viewing, shares,
 
       <datalist id="dl-projects">{projects.map((p) => <option key={p} value={p} />)}</datalist>
       <datalist id="dl-types">{types.map((t) => <option key={t} value={t} />)}</datalist>
+      <datalist id="dl-sites">{siteNames.map((t) => <option key={t} value={t} />)}</datalist>
 
       {editing && (() => {
         const nextUntitled = !editing.project.trim() ? needDetails.find((e) => e.id !== editing.id) : undefined;
@@ -438,6 +523,9 @@ function Tracker({ store, userId, userEmail, demo, onLeaveDemo, viewing, shares,
               key={editing.id}
               initial={editing}
               isNew={false}
+              entries={entries}
+              settings={settings}
+              sites={sites}
               onSubmit={(e) => { persist([e]); setEditing(null); }}
               onDelete={access === 'owner' ? () => removeEntry(editing) : undefined}
               onCancel={() => setEditing(null)}

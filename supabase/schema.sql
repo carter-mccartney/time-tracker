@@ -17,11 +17,58 @@ create table if not exists public.entries (
 
 create index if not exists entries_user_date on public.entries (user_id, date);
 
+-- Work vs. break vs. personal, where you were, and drives (added later; safe to re-run).
+alter table public.entries
+  add column if not exists category  text    not null default 'work',
+  add column if not exists site      text    not null default '',
+  add column if not exists drive     boolean not null default false,
+  add column if not exists from_site text    not null default '',
+  add column if not exists to_site   text    not null default '',
+  add column if not exists miles     numeric,
+  add column if not exists odo_start numeric,
+  add column if not exists odo_end   numeric,
+  add column if not exists outlier   boolean not null default false;
+
+do $$ begin
+  alter table public.entries add constraint entries_category_check check (category in ('work', 'break', 'personal'));
+exception when duplicate_object then null; end $$;
+do $$ begin
+  alter table public.entries add constraint entries_miles_check
+    check ((miles is null or miles >= 0) and (odo_start is null or odo_start >= 0) and (odo_end is null or odo_end >= 0));
+exception when duplicate_object then null; end $$;
+do $$ begin
+  alter table public.entries add constraint entries_text_lengths
+    check (char_length(site) <= 100 and char_length(from_site) <= 100 and char_length(to_site) <= 100);
+exception when duplicate_object then null; end $$;
+
 create table if not exists public.settings (
   user_id              uuid primary key default auth.uid() references auth.users (id) on delete cascade,
   daily_hours          numeric not null default 9,
   lunch_allowance_min  integer not null default 30
 );
+
+alter table public.settings
+  add column if not exists home_site           text    not null default 'Home',
+  add column if not exists usual_site          text    not null default '',
+  add column if not exists commute_to_work_min integer not null default 30,
+  add column if not exists commute_home_min    integer not null default 35,
+  add column if not exists commute_grace_min   integer not null default 15;
+
+-- Your sites' addresses. Private to you: people you share your log with can't read them.
+create table if not exists public.sites (
+  user_id  uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  name     text not null check (char_length(trim(name)) between 1 and 100),
+  address  text not null default '' check (char_length(address) <= 300),
+  primary key (user_id, name)
+);
+grant select, insert, update, delete on public.sites to authenticated;
+revoke all on public.sites from anon;
+alter table public.sites enable row level security;
+drop policy if exists "own sites" on public.sites;
+create policy "own sites" on public.sites
+  for all to authenticated
+  using (user_id = (select auth.uid()))
+  with check (user_id = (select auth.uid()));
 
 -- Signed-in users may use the tables (row-level security below limits them to their own rows).
 -- Visitors who aren't signed in get no access at all.
@@ -218,11 +265,16 @@ language sql stable security definer set search_path = public as $$
 $$;
 
 -- Entries of a log shared with you. Notes come back blank when the owner chose "hide notes".
-create or replace function public.shared_entries(p_owner uuid)
-returns table (id uuid, date date, start_time time, end_time time, project text, type text, notes text)
+-- (Dropped first because its columns changed when drives were added.)
+drop function if exists public.shared_entries(uuid);
+create function public.shared_entries(p_owner uuid)
+returns table (id uuid, date date, start_time time, end_time time, project text, type text, notes text,
+               category text, site text, drive boolean, from_site text, to_site text,
+               miles numeric, odo_start numeric, odo_end numeric, outlier boolean)
 language sql stable security definer set search_path = public as $$
   select e.id, e.date, e.start_time, e.end_time, e.project, e.type,
-         case when s.hide_notes then '' else e.notes end
+         case when s.hide_notes then '' else e.notes end,
+         e.category, e.site, e.drive, e.from_site, e.to_site, e.miles, e.odo_start, e.odo_end, e.outlier
   from public.entries e
   join public.shares s on s.owner_id = e.user_id and s.viewer_id = auth.uid()
   where e.user_id = p_owner;

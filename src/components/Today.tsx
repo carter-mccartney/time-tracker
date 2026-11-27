@@ -6,7 +6,7 @@ import {
   atTime, entryMinutes, fmtClock, fmtDay, fmtDuration, inputTime, isoDate, toSeconds,
   weekStart, workedMinutes, workedMinutesByDay,
 } from '../lib/time';
-import type { Entry, Settings } from '../lib/types';
+import { makeEntry, type Entry, type Settings, type Site } from '../lib/types';
 
 interface Props {
   entries: Entry[];
@@ -27,20 +27,23 @@ interface Props {
   onResume(entry: Entry): void;
   /** End the running entry now and offer it as "Continue". */
   onPause(): void;
+  /** End what's running and start a drive from where you are. */
+  onStartDrive(): void;
+  sites: Site[];
   onStop(): void;
   onEdit?(entry: Entry): void;
 }
 
-export function Today({ entries, settings, now, running, needDetails, readOnly, calendar, onAdd, onNext, paused, onResume, onPause, onStop, onEdit }: Props) {
+export function Today({ entries, settings, now, running, needDetails, readOnly, calendar, onAdd, onNext, paused, onResume, onPause, onStop, onStartDrive, onEdit, sites }: Props) {
   const today = isoDate(now);
   const todays = entries.filter((e) => e.date === today);
   // "Worked" only counts time that has already happened; "logged" also includes entries added ahead of time.
-  const worked = workedMinutes(todays, settings.lunchAllowanceMin, now, true);
-  const logged = workedMinutes(todays, settings.lunchAllowanceMin, now);
+  const worked = workedMinutes(todays, settings, now, true);
+  const logged = workedMinutes(todays, settings, now);
   const target = settings.dailyHours * 60;
   const left = target - worked;
   const monday = weekStart(today);
-  const weekMin = [...workedMinutesByDay(entries.filter((e) => e.date >= monday && e.date <= today), settings.lunchAllowanceMin, now, true).values()]
+  const weekMin = [...workedMinutesByDay(entries.filter((e) => e.date >= monday && e.date <= today), settings, now, true).values()]
     .reduce((a, b) => a + b, 0);
   const pctOf = (min: number) => Math.min(100, Math.max(0, (min / target) * 100));
 
@@ -54,7 +57,7 @@ export function Today({ entries, settings, now, running, needDetails, readOnly, 
         && toSeconds(e.start) <= toSeconds(running.start) && !sameDetails(e, running))
     : paused ?? (lastEnded?.project.trim() ? lastEnded : undefined);
   const pausedAt = paused?.end ? atTime(paused.date, paused.end) : null;
-  const blank: Entry = { id: '', date: today, start: defaultStart, end: null, project: '', type: '', notes: '' };
+  const blank = makeEntry({ id: '', date: today, start: defaultStart, end: null });
 
   return (
     <div className="stack">
@@ -94,7 +97,8 @@ export function Today({ entries, settings, now, running, needDetails, readOnly, 
             </div>
             <div className="muted small">
               {running
-                ? <>Since {fmtClock(running.start)}{running.date !== today && ` on ${fmtDay(running.date, false)}`}{running.notes && ` · ${running.notes}`}</>
+                ? <>Since {fmtClock(running.start)}{running.date !== today && ` on ${fmtDay(running.date, false)}`}
+                    {running.drive && ` · ${running.fromSite || '?'} → ${running.toSite || 'where to? Tap Details'}`}{running.notes && ` · ${running.notes}`}</>
                 : paused && pausedAt
                 ? <>Paused at {fmtClock(pausedAt)}{paused.date !== today && ` on ${fmtDay(paused.date, false)}`} · break {fmtDuration((now.getTime() - pausedAt.getTime()) / 60_000)} (not logged){paused.notes && ` · ${paused.notes}`}</>
                 : lastEnded ? `Last entry ended at ${fmtClock(lastEnded.end!)}` : 'Tap Start when you begin.'}
@@ -110,17 +114,20 @@ export function Today({ entries, settings, now, running, needDetails, readOnly, 
               <button className="ghost" onClick={onStop}>Stop</button>
               <button className="ghost" onClick={() => onEdit?.(running)}>Details</button>
               {resumeTarget && <ResumeButton entry={resumeTarget} label="Back to" onResume={onResume} />}
+              {!running.drive && <DriveButton onClick={onStartDrive} />}
             </>
           ) : paused ? (
             <>
               <button className="primary" onClick={() => onResume(paused)}
                 title="Start a new entry now with the same project, type and notes">▶ Continue</button>
               <button className="ghost" onClick={onNext}>Start something new</button>
+              <DriveButton onClick={onStartDrive} />
             </>
           ) : (
             <>
               <button className="primary" onClick={onNext}>Start now</button>
               {resumeTarget && <ResumeButton entry={resumeTarget} label="Resume" onResume={onResume} />}
+              <DriveButton onClick={onStartDrive} />
             </>
           )}
         </div>
@@ -158,6 +165,9 @@ export function Today({ entries, settings, now, running, needDetails, readOnly, 
           isNew
           onSubmit={onAdd}
           startHint={lastEnded ? 'Picks up where your last entry ended' : ''}
+          entries={entries}
+          settings={settings}
+          sites={sites}
         />
       </details>}
     </div>
@@ -187,6 +197,14 @@ function ResumeButton({ entry, label, onResume }: { entry: Entry; label: string;
     <button className="ghost resume" onClick={() => onResume(entry)}
       title={`Start a new timer now for ${entry.project}${entry.type ? ` · ${entry.type}` : ''}, with the same notes`}>
       ↻ {label} {entry.project}
+    </button>
+  );
+}
+
+function DriveButton({ onClick }: { onClick(): void }) {
+  return (
+    <button className="ghost resume" onClick={onClick} title="End what you're doing and start a drive from where you are">
+      🚗 Drive
     </button>
   );
 }

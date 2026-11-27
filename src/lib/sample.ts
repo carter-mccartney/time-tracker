@@ -1,5 +1,5 @@
 import { addDays, isoDate, parseDate, pad } from './time';
-import type { Entry } from './types';
+import { makeEntry, type Entry } from './types';
 
 /** Made-up entries for demo mode, so a visitor sees a filled-in dashboard and reports. */
 export function makeSampleEntries(today = isoDate()): Entry[] {
@@ -20,8 +20,13 @@ export function makeSampleEntries(today = isoDate()): Entry[] {
 
   const out: Entry[] = [];
   const fmt = (min: number) => `${pad(Math.floor(min / 60))}:${pad(min % 60)}`;
-  const add = (date: string, start: number, end: number | null, project: string, type: string, notes: string) =>
-    out.push({ id: crypto.randomUUID(), date, start: fmt(start), end: end === null ? null : fmt(end), project, type, notes });
+  let here = 'Main Office';
+  const add = (date: string, start: number, end: number | null, project: string, type: string, notes: string, extra: Partial<Entry> = {}) =>
+    out.push(makeEntry({ id: crypto.randomUUID(), date, start: fmt(start), end: end === null ? null : fmt(end), project, type, notes, site: here, ...extra }));
+  const drive = (date: string, start: number, len: number, from: string, to: string, miles: number) => {
+    add(date, start, start + len, 'Travel', 'Travel', '', { drive: true, site: '', fromSite: from, toSite: to, miles });
+    here = to;
+  };
 
   for (let back = 14; back >= 0; back--) {
     const date = addDays(today, -back);
@@ -30,8 +35,20 @@ export function makeSampleEntries(today = isoDate()): Entry[] {
     const isToday = back === 0;
     const nowMin = new Date().getHours() * 60 + new Date().getMinutes();
     let t = 8 * 60 + Math.floor(rand() * 4) * 5; // starts 8:00–8:15
+    here = 'Home';
+    const commuteIn = 28 + Math.floor(rand() * 6);
+    drive(date, t - commuteIn, commuteIn, 'Home', 'Main Office', 21.4);
+    // Some afternoons are spent at the plant.
+    const plantDay = !isToday && rand() < 0.35;
     let hadLunch = false;
+    let wentToPlant = false;
     while (t < 17 * 60 + 30) {
+      if (plantDay && !wentToPlant && t >= 13 * 60) {
+        drive(date, t, 24, 'Main Office', 'North Plant', 14.2);
+        t += 24;
+        wentToPlant = true;
+        continue;
+      }
       if (isToday && t >= nowMin - 5) break; // nothing in the future
       if (!hadLunch && t >= 11 * 60 + 45) {
         const len = 25 + Math.floor(rand() * 4) * 5;
@@ -51,6 +68,16 @@ export function makeSampleEntries(today = isoDate()): Entry[] {
       }
       add(date, t, t + len, project, type, pick(notes));
       t += len;
+      if (rand() < 0.08) {
+        add(date, t, t + 10, 'Break', 'Break', 'Coffee', { category: 'break' });
+        t += 10;
+      }
+    }
+    if (!isToday) {
+      // Home from the plant is a long drive: the part over normal counts as work.
+      if (here === 'North Plant') drive(date, t, 55 + Math.floor(rand() * 6), 'North Plant', 'Home', 33.8);
+      else drive(date, t, 33 + Math.floor(rand() * 10), 'Main Office', 'Home', 21.6);
+      if (dow === 2) add(date, 19 * 60, 20 * 60, 'Gym', 'Exercise', '', { category: 'personal', site: '' });
     }
   }
   return out;

@@ -1,6 +1,6 @@
 import type ICAL from 'ical.js';
 import { clockTime, isoDate } from './time';
-import type { Entry } from './types';
+import { makeEntry, type Entry } from './types';
 
 /** One meeting occurrence from the calendar feed. */
 export interface CalEvent {
@@ -107,7 +107,7 @@ export function planSync(events: CalEvent[], importedKeys: Set<string>, now: Dat
 }
 
 export function entryFromEvent(e: CalEvent, opts: CalendarOptions): Entry {
-  return {
+  return makeEntry({
     id: crypto.randomUUID(),
     date: isoDate(e.start),
     start: clockTime(e.start),
@@ -115,7 +115,7 @@ export function entryFromEvent(e: CalEvent, opts: CalendarOptions): Entry {
     project: opts.titleTarget === 'project' ? e.title : '',
     type: opts.entryType.trim(),
     notes: opts.titleTarget === 'notes' ? e.title : '',
-  };
+  });
 }
 
 export interface SyncDeps {

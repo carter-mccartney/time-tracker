@@ -10,6 +10,13 @@ A personal time log for tracking work on projects, tasks and meetings. It replac
 - **Timer**: start a task with the end time left blank. Starting the next task stops the current one.
 - **Resume after an interruption**: pulled away from a task, such as a training paused for someone's phone call? Tap **Next** and log the side work. When you return, tap **↻ Back to Training**: it ends the side task and starts a new Training entry right then, with the same project, type and notes. Nothing overlaps, so nothing is counted twice, and reports add the pieces together. Any finished entry on the Today list also has a **↻ Resume** button.
 - **Pause and Continue**: stepping away for a break you don't want to log, like lunch at home, a walk or a nap? Tap **Pause**. The entry ends right then, and the Today page shows "Paused · Training" with how long you've been away. When you're back, tap **▶ Continue** to start a new entry with the same project, type and notes. The break stays an empty gap, so it's never counted as work. If you tapped **Stop** but meant Pause, use **↻ Resume** to get the same result. The pause is remembered on the device where you tapped it; on your other devices the **↻ Resume** button does the same thing.
+- **Work, breaks and personal time**: every entry is **Work** (the default), **Break** or **Personal**, and only Work counts toward your hours. Breaks show up with your work day. Personal time lives in its own view: **Log** and **Reports** have a Work / Personal switch. Typing project "Break" makes the entry a break.
+- **Drives**: tick **Drive** on an entry, or tap **🚗 Drive** on the Today page, to log where you drove from and to, plus miles and optional odometer readings. **From** starts as where you are. **Miles** is prefilled with your usual mileage for that route, and odometer readings fill it in for you.
+  - A Work drive from or to your home is a **commute**. It doesn't count as work unless it runs more than a grace period over your normal commute. Then everything over normal counts. For example, with normal 35 and grace 15, a 44-min drive home counts nothing and a 75-min drive counts 40.
+  - Drives **between sites** always count. Personal drives never do.
+  - Tick **Outlier** to leave a drive out of drive-time averages, for example when you drove somewhere else instead of home.
+- **Sites**: work entries have a **Site** field, prefilled from where your last drive ended (or your usual site). Change it if the guess is wrong. **Settings → Sites & commute** holds your home's name, usual site, normal commute times and optional site addresses. Addresses are private to you, even when you share your log, and give drives an "Open route in Maps" link.
+- **Sites & drives reports**: for any date range, Reports shows days and time at each site, how often you start and end your day there, and drive counts, total and average time and miles. These are broken down by kind (to work, between sites, home, personal) and by route.
 - **Log**: every entry grouped by day, with search and filters. Click an entry to edit or delete it.
 - **Reports**: totals by project, type and day for this week, last week, a month, or custom dates. You can export CSV or print.
 - **Projects & Types**: see every name with its usage. Rename one to fix a typo or merge two names.
@@ -93,6 +100,10 @@ The app can add today's meetings to your log automatically. Teams meetings live 
 3. **Deploy the proxy.** Go to **Supabase → Edge Functions → Deploy a new function → Via editor**. Name it `calendar-proxy`, paste in [`supabase/functions/calendar-proxy/index.ts`](supabase/functions/calendar-proxy/index.ts), and deploy, leaving **Verify JWT** on. Browsers can't download Outlook calendar links directly, so this function fetches *your saved link only*, and only from Outlook or Google calendar hosts.
 4. **Turn it on.** In the app, go to **Settings → Calendar sync**, paste the ICS link, and choose whether the meeting title goes into Notes (the default, so you pick the project later) or Project.
 
+## After updating the app
+
+Some updates add columns or tables, such as drives and sites. When you pull a new version, **run [`supabase/schema.sql`](supabase/schema.sql) again in the SQL Editor before pushing to GitHub**. It only adds what's missing and never touches your entries. If the site says a column or table is missing, this is the fix.
+
 ## Sharing your log with another account
 
 In **Settings → Share your log**, enter another account holder's email and choose an access level:
@@ -115,7 +126,8 @@ They open your log from the **My log ▾** switcher at the top of their screen, 
 src/
   App.tsx              app shell, tabs, saving logic
   components/          Today, Log, Reports, Lists (projects & types), Settings, EntryForm, SignIn
-  lib/time.ts          date/time math, lunch rule, formatting
+  lib/time.ts          date/time math, lunch rule, commute rule, formatting
+  lib/sites.ts         where you are (site guess), usual mileage, site & drive statistics
   lib/store.ts         storage: browser (local) and Supabase (cloud) behind one interface
   lib/files.ts         CSV/JSON export and import
 supabase/schema.sql    database tables + row-level security

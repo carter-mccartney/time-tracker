@@ -1,4 +1,4 @@
-import type { Entry } from './types';
+import type { Entry, Settings } from './types';
 
 export const pad = (n: number) => String(n).padStart(2, '0');
 
@@ -68,27 +68,55 @@ export function elapsedMinutes(e: Entry, now = new Date()) {
 export const isLunch = (e: Entry) =>
   e.project.trim().toLowerCase() === 'lunch' || e.type.trim().toLowerCase() === 'lunch';
 
+const same = (a: string, b: string) => !!a.trim() && a.trim().toLowerCase() === b.trim().toLowerCase();
+
+/** A work drive with home at one end is a commute: 'to-work' (leaving home) or 'home' (going home). */
+export function commuteKind(e: Entry, homeSite: string): 'to-work' | 'home' | null {
+  if (!e.drive || e.category !== 'work') return null;
+  if (same(e.fromSite, homeSite)) return 'to-work';
+  if (same(e.toSite, homeSite)) return 'home';
+  return null;
+}
+
+/** Normal minutes for a commute in that direction. */
+export const normalCommute = (kind: 'to-work' | 'home', s: Settings) => (kind === 'to-work' ? s.commuteToWorkMin : s.commuteHomeMin);
+
+/**
+ * How many of an entry's minutes count as work:
+ * - breaks and personal time: none;
+ * - a commute: none, unless it ran more than the grace period over normal, then everything over normal;
+ * - anything else at work (including drives between sites): all of it.
+ */
+export function countedMinutes(e: Entry, minutes: number, s: Settings) {
+  if (e.category !== 'work') return 0;
+  const kind = commuteKind(e, s.homeSite);
+  if (!kind) return minutes;
+  const normal = normalCommute(kind, s);
+  return minutes > normal + s.commuteGraceMin ? minutes - normal : 0;
+}
+
 /**
  * Worked minutes for one day's entries, matching the workbook: lunch up to the
- * allowance counts as work, any lunch beyond it is subtracted.
+ * allowance counts as work, any lunch beyond it is subtracted. Breaks, personal time
+ * and normal commutes don't count (see countedMinutes).
  * With `elapsedOnly`, time logged in advance (e.g. a meeting later today) isn't counted yet.
  */
-export function workedMinutes(dayEntries: Entry[], lunchAllowanceMin: number, now = new Date(), elapsedOnly = false) {
+export function workedMinutes(dayEntries: Entry[], s: Settings, now = new Date(), elapsedOnly = false) {
   let total = 0;
   let lunch = 0;
   for (const e of dayEntries) {
     const m = elapsedOnly ? elapsedMinutes(e, now) : entryMinutes(e, now);
-    total += m;
-    if (isLunch(e)) lunch += m;
+    total += countedMinutes(e, m, s);
+    if (e.category === 'work' && isLunch(e)) lunch += m;
   }
-  return total - Math.max(0, lunch - lunchAllowanceMin);
+  return total - Math.max(0, lunch - s.lunchAllowanceMin);
 }
 
-/** Sum of worked minutes across many days (lunch rule applied per day). */
-export function workedMinutesByDay(entries: Entry[], lunchAllowanceMin: number, now = new Date(), elapsedOnly = false) {
-  const byDay = groupBy(entries, (e) => e.date);
+/** Sum of worked minutes across many days (lunch rule applied per day). Days with nothing counted are left out. */
+export function workedMinutesByDay(entries: Entry[], s: Settings, now = new Date(), elapsedOnly = false) {
+  const byDay = groupBy(entries.filter((e) => e.category === 'work'), (e) => e.date);
   const out = new Map<string, number>();
-  for (const [day, list] of byDay) out.set(day, workedMinutes(list, lunchAllowanceMin, now, elapsedOnly));
+  for (const [day, list] of byDay) out.set(day, workedMinutes(list, s, now, elapsedOnly));
   return out;
 }
 

@@ -37,7 +37,7 @@ export function SettingsView({
   function saveSettings() {
     const h = Number(hours), l = Number(lunch);
     if (!(h > 0 && h <= 24) || !(l >= 0 && l <= 240)) return setMsg('Enter hours between 0 and 24 and lunch minutes between 0 and 240.');
-    onSaveSettings({ dailyHours: h, lunchAllowanceMin: l });
+    onSaveSettings({ ...settings, dailyHours: h, lunchAllowanceMin: l });
     setMsg('Settings saved.');
   }
 

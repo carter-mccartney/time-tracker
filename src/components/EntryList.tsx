@@ -26,6 +26,10 @@ export function EntryList({ entries, now, onEdit, showNotes = true, onResume }: 
             <span className="er-main">
               {e.project ? <span className="er-project">{e.project}</span> : <span className="untitled">{onEdit ? 'Add details' : 'Untitled'}</span>}
               {e.type && <span className="pill">{e.type}</span>}
+              {e.category !== 'work' && <span className={`pill cat-${e.category}`}>{e.category === 'break' ? 'Break' : 'Personal'}</span>}
+              {e.drive
+                ? <span className="er-where">🚗 {e.fromSite || '?'} → {e.toSite || '?'}{e.miles !== null && ` · ${e.miles} mi`}{e.outlier && ' · outlier'}</span>
+                : e.site && <span className="er-where">@ {e.site}</span>}
               {showNotes && e.notes && <span className="er-notes">{e.notes}</span>}
             </span>
           </>

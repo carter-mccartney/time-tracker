@@ -1,5 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { DEFAULT_SETTINGS, type Entry, type Settings } from './types';
+import { DEFAULT_SETTINGS, makeEntry, type Entry, type Settings, type Site } from './types';
 
 /** Where entries live. The app talks only to this interface, so local and cloud behave the same. */
 export interface Store {
@@ -11,12 +11,17 @@ export interface Store {
   remove(id: string): Promise<void>;
   loadSettings(): Promise<Settings>;
   saveSettings(s: Settings): Promise<void>;
+  /** Your sites (names and addresses). Not shared with people you share your log with. */
+  loadSites(): Promise<Site[]>;
+  saveSite(site: Site, oldName?: string): Promise<void>;
+  removeSite(name: string): Promise<void>;
 }
 
 // ---------- This device only (browser storage) ----------
 
 const ENTRIES_KEY = 'tt.entries.v1';
 const SETTINGS_KEY = 'tt.settings.v1';
+const SITES_KEY = 'tt.sites.v1';
 
 function readJson<T>(key: string, fallback: T): T {
   try {
@@ -30,7 +35,7 @@ function readJson<T>(key: string, fallback: T): T {
 export const localStore: Store = {
   kind: 'local',
   async list() {
-    return readJson<Entry[]>(ENTRIES_KEY, []);
+    return readJson<Entry[]>(ENTRIES_KEY, []).map(makeEntry);
   },
   async saveMany(changed) {
     const byId = new Map(readJson<Entry[]>(ENTRIES_KEY, []).map((e) => [e.id, e]));
@@ -47,12 +52,23 @@ export const localStore: Store = {
   async saveSettings(s) {
     localStorage.setItem(SETTINGS_KEY, JSON.stringify(s));
   },
+  async loadSites() {
+    return readJson<Site[]>(SITES_KEY, []);
+  },
+  async saveSite(site, oldName) {
+    const rest = readJson<Site[]>(SITES_KEY, []).filter((x) => x.name !== site.name && x.name !== oldName);
+    localStorage.setItem(SITES_KEY, JSON.stringify([...rest, site]));
+  },
+  async removeSite(name) {
+    localStorage.setItem(SITES_KEY, JSON.stringify(readJson<Site[]>(SITES_KEY, []).filter((x) => x.name !== name)));
+  },
 };
 
 /** Erases this browser's offline copy (used after it has been copied to the cloud). */
 export function clearLocalEntries() {
   localStorage.removeItem(ENTRIES_KEY);
   localStorage.removeItem(SETTINGS_KEY);
+  localStorage.removeItem(SITES_KEY);
 }
 
 // ---------- Supabase (cloud, signed in) ----------
@@ -65,9 +81,19 @@ interface Row {
   project: string;
   type: string;
   notes: string;
+  category: string;
+  site: string;
+  drive: boolean;
+  from_site: string;
+  to_site: string;
+  miles: number | string | null;
+  odo_start: number | string | null;
+  odo_end: number | string | null;
+  outlier: boolean;
 }
 
-const COLUMNS = 'id,date,start_time,end_time,project,type,notes';
+const COLUMNS = 'id,date,start_time,end_time,project,type,notes,category,site,drive,from_site,to_site,miles,odo_start,odo_end,outlier';
+const SETTINGS_COLUMNS = 'daily_hours,lunch_allowance_min,home_site,usual_site,commute_to_work_min,commute_home_min,commute_grace_min';
 const PAGE = 1000; // Supabase returns at most 1000 rows per request
 
 const toRow = (e: Entry, userId: string) => ({
@@ -79,23 +105,66 @@ const toRow = (e: Entry, userId: string) => ({
   project: e.project,
   type: e.type,
   notes: e.notes,
+  category: e.category,
+  site: e.site,
+  drive: e.drive,
+  from_site: e.fromSite,
+  to_site: e.toSite,
+  miles: e.miles,
+  odo_start: e.odoStart,
+  odo_end: e.odoEnd,
+  outlier: e.outlier,
 });
 
-function settingsFrom(data: { daily_hours: unknown; lunch_allowance_min: unknown } | null, error: unknown): Settings {
+type SettingsRow = Record<string, unknown>;
+
+function settingsFrom(data: SettingsRow | null, error: unknown): Settings {
   if (error) throw error;
   if (!data) return DEFAULT_SETTINGS;
-  return { dailyHours: Number(data.daily_hours), lunchAllowanceMin: Number(data.lunch_allowance_min) };
+  const n = (v: unknown, fallback: number) => (v === null || v === undefined ? fallback : Number(v));
+  const t = (v: unknown, fallback: string) => (typeof v === 'string' ? v : fallback);
+  const d = DEFAULT_SETTINGS;
+  return {
+    dailyHours: n(data.daily_hours, d.dailyHours),
+    lunchAllowanceMin: n(data.lunch_allowance_min, d.lunchAllowanceMin),
+    homeSite: t(data.home_site, d.homeSite),
+    usualSite: t(data.usual_site, d.usualSite),
+    commuteToWorkMin: n(data.commute_to_work_min, d.commuteToWorkMin),
+    commuteHomeMin: n(data.commute_home_min, d.commuteHomeMin),
+    commuteGraceMin: n(data.commute_grace_min, d.commuteGraceMin),
+  };
 }
 
-const fromRow = (r: Row): Entry => ({
-  id: r.id,
-  date: r.date,
-  start: r.start_time,
-  end: r.end_time,
-  project: r.project,
-  type: r.type,
-  notes: r.notes,
+const settingsRow = (s: Settings, userId: string) => ({
+  user_id: userId,
+  daily_hours: s.dailyHours,
+  lunch_allowance_min: s.lunchAllowanceMin,
+  home_site: s.homeSite,
+  usual_site: s.usualSite,
+  commute_to_work_min: s.commuteToWorkMin,
+  commute_home_min: s.commuteHomeMin,
+  commute_grace_min: s.commuteGraceMin,
 });
+
+const fromRow = (r: Row): Entry =>
+  makeEntry({
+    id: r.id,
+    date: r.date,
+    start: r.start_time,
+    end: r.end_time,
+    project: r.project,
+    type: r.type,
+    notes: r.notes,
+    category: r.category as Entry['category'],
+    site: r.site,
+    drive: r.drive,
+    fromSite: r.from_site,
+    toSite: r.to_site,
+    miles: r.miles as number | null,
+    odoStart: r.odo_start as number | null,
+    odoEnd: r.odo_end as number | null,
+    outlier: r.outlier,
+  });
 
 export function cloudStore(db: SupabaseClient, userId: string): Store {
   return {
@@ -130,17 +199,30 @@ export function cloudStore(db: SupabaseClient, userId: string): Store {
     async loadSettings() {
       const { data, error } = await db
         .from('settings')
-        .select('daily_hours,lunch_allowance_min')
+        .select(SETTINGS_COLUMNS)
         .eq('user_id', userId)
         .maybeSingle();
       return settingsFrom(data, error);
     },
     async saveSettings(s) {
-      const { error } = await db.from('settings').upsert({
-        user_id: userId,
-        daily_hours: s.dailyHours,
-        lunch_allowance_min: s.lunchAllowanceMin,
-      });
+      const { error } = await db.from('settings').upsert(settingsRow(s, userId));
+      if (error) throw error;
+    },
+    async loadSites() {
+      const { data, error } = await db.from('sites').select('name,address').eq('user_id', userId).order('name');
+      if (error) throw error;
+      return data as Site[];
+    },
+    async saveSite(site, oldName) {
+      if (oldName && oldName !== site.name) {
+        const { error } = await db.from('sites').delete().eq('user_id', userId).eq('name', oldName);
+        if (error) throw error;
+      }
+      const { error } = await db.from('sites').upsert({ user_id: userId, name: site.name, address: site.address });
+      if (error) throw error;
+    },
+    async removeSite(name) {
+      const { error } = await db.from('sites').delete().eq('user_id', userId).eq('name', name);
       if (error) throw error;
     },
   };
@@ -181,11 +263,15 @@ export function sharedStore(db: SupabaseClient, ownerId: string, permission: 'vi
     async loadSettings() {
       const { data, error } = await db
         .from('settings')
-        .select('daily_hours,lunch_allowance_min')
+        .select(SETTINGS_COLUMNS)
         .eq('user_id', ownerId)
         .maybeSingle();
       return settingsFrom(data, error);
     },
     saveSettings: denied,
+    // Addresses stay private to their owner.
+    loadSites: async () => [],
+    saveSite: denied,
+    removeSite: denied,
   };
 }
