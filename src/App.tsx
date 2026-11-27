@@ -24,6 +24,11 @@ type Tab = 'today' | 'log' | 'reports' | 'lists' | 'settings';
 const TABS: [Tab, string][] = [['today', 'Today'], ['log', 'Log'], ['reports', 'Reports'], ['lists', 'Projects & Types'], ['settings', 'Settings']];
 
 const DEMO_KEY = 'tt.demo';
+const PAUSED_KEY = 'tt.paused.v1';
+
+function readPausedId() {
+  try { return localStorage.getItem(PAUSED_KEY); } catch { return null; }
+}
 
 function readDemoFlag() {
   try { return localStorage.getItem(DEMO_KEY) === '1'; } catch { return false; }
@@ -191,6 +196,14 @@ function Tracker({ store, userId, userEmail, demo, onLeaveDemo, viewing, shares,
   }, [viewing, reload]);
 
   const running = useMemo(() => entries.filter((e) => e.end === null).at(-1), [entries]);
+  /** Id of the entry you paused on this device; it's offered as "Continue" until a timer starts again. */
+  const [pausedId, setPausedIdState] = useState(readPausedId);
+  const setPausedId = useCallback((id: string | null) => {
+    setPausedIdState(id);
+    try { if (id) localStorage.setItem(PAUSED_KEY, id); else localStorage.removeItem(PAUSED_KEY); } catch { /* ignore */ }
+  }, []);
+  useEffect(() => { if (running && pausedId) setPausedId(null); }, [running, pausedId, setPausedId]);
+  const paused = running ? undefined : entries.find((e) => e.id === pausedId && e.end !== null);
   const now = useNow(running ? 1000 : 30_000);
   const projects = useMemo(() => uniqueSorted(entries.map((e) => e.project)), [entries]);
   const types = useMemo(() => uniqueSorted(entries.map((e) => e.type)), [entries]);
@@ -257,7 +270,16 @@ function Tracker({ store, userId, userEmail, demo, onLeaveDemo, viewing, shares,
   }
 
   function stopRunning() {
-    if (running) persist([{ ...running, end: clockTime() }]);
+    if (!running) return;
+    setPausedId(null);
+    persist([{ ...running, end: clockTime() }]);
+  }
+
+  /** Like Stop (the entry ends now and the break isn't logged), but keeps it handy to Continue. */
+  function pauseRunning() {
+    if (!running) return;
+    setPausedId(running.id);
+    persist([{ ...running, end: clockTime() }]);
   }
 
   async function removeEntry(entry: Entry) {
@@ -366,7 +388,7 @@ function Tracker({ store, userId, userEmail, demo, onLeaveDemo, viewing, shares,
         )}
         {loading ? <p className="empty">Loading your log…</p> : (
           <>
-            {shownTab === 'today' && <Today entries={entries} settings={settings} now={now} running={running} needDetails={needDetails} readOnly={readOnly} calendar={calendar.settings ? calendar : undefined} onAdd={addEntry} onNext={quickNext} onResume={resumeEntry} onStop={stopRunning} onEdit={openEditor} />}
+            {shownTab === 'today' && <Today entries={entries} settings={settings} now={now} running={running} needDetails={needDetails} readOnly={readOnly} calendar={calendar.settings ? calendar : undefined} onAdd={addEntry} onNext={quickNext} paused={paused} onResume={resumeEntry} onPause={pauseRunning} onStop={stopRunning} onEdit={openEditor} />}
             {shownTab === 'log' && <Log entries={entries} settings={settings} now={now} projects={projects} types={types} onEdit={openEditor} />}
             {shownTab === 'reports' && <Reports entries={entries} settings={settings} now={now} />}
             {shownTab === 'lists' && <Lists entries={entries} onRename={readOnly ? undefined : renameAll} />}

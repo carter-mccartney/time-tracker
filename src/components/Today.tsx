@@ -3,7 +3,7 @@ import { EntryForm } from './EntryForm';
 import type { CalendarSync } from '../lib/useCalendarSync';
 import { EntryList } from './EntryList';
 import {
-  entryMinutes, fmtClock, fmtDay, fmtDuration, inputTime, isoDate, toSeconds,
+  atTime, entryMinutes, fmtClock, fmtDay, fmtDuration, inputTime, isoDate, toSeconds,
   weekStart, workedMinutes, workedMinutesByDay,
 } from '../lib/time';
 import type { Entry, Settings } from '../lib/types';
@@ -21,13 +21,17 @@ interface Props {
   onAdd(entry: Entry): void;
   /** One tap: end the running entry now (if any) and start a new, untitled one. */
   onNext(): void;
+  /** The entry you paused, while nothing is running. */
+  paused?: Entry;
   /** Start a new timer now with this entry's project, type and notes. */
   onResume(entry: Entry): void;
+  /** End the running entry now and offer it as "Continue". */
+  onPause(): void;
   onStop(): void;
   onEdit?(entry: Entry): void;
 }
 
-export function Today({ entries, settings, now, running, needDetails, readOnly, calendar, onAdd, onNext, onResume, onStop, onEdit }: Props) {
+export function Today({ entries, settings, now, running, needDetails, readOnly, calendar, onAdd, onNext, paused, onResume, onPause, onStop, onEdit }: Props) {
   const today = isoDate(now);
   const todays = entries.filter((e) => e.date === today);
   // "Worked" only counts time that has already happened; "logged" also includes entries added ahead of time.
@@ -48,7 +52,8 @@ export function Today({ entries, settings, now, running, needDetails, readOnly, 
   const resumeTarget = running
     ? [...todays].reverse().find((e) => e.id !== running.id && e.end && e.project.trim()
         && toSeconds(e.start) <= toSeconds(running.start) && !sameDetails(e, running))
-    : lastEnded?.project.trim() ? lastEnded : undefined;
+    : paused ?? (lastEnded?.project.trim() ? lastEnded : undefined);
+  const pausedAt = paused?.end ? atTime(paused.date, paused.end) : null;
   const blank: Entry = { id: '', date: today, start: defaultStart, end: null, project: '', type: '', notes: '' };
 
   return (
@@ -77,17 +82,21 @@ export function Today({ entries, settings, now, running, needDetails, readOnly, 
         )}
       </section>
 
-      <section className={`card quick${running ? ' is-running' : ''}`} aria-label="Quick log">
+      <section className={`card quick${running ? ' is-running' : paused ? ' is-paused' : ''}`} aria-label="Quick log">
         <div className="running-info">
-          <span className={running ? 'pulse' : 'idle-dot'} aria-hidden />
+          <span className={running ? 'pulse' : paused ? 'paused-icon' : 'idle-dot'} aria-hidden />
           <div>
             <div className="running-title">
-              {running ? (running.project || <span className="untitled">Untitled</span>) : 'Not tracking'}
-              {running?.type && <span className="pill">{running.type}</span>}
+              {running ? (running.project || <span className="untitled">Untitled</span>)
+                : paused ? <>Paused · {paused.project || <span className="untitled">Untitled</span>}</>
+                : 'Not tracking'}
+              {(running ?? paused)?.type && <span className="pill">{(running ?? paused)!.type}</span>}
             </div>
             <div className="muted small">
               {running
                 ? <>Since {fmtClock(running.start)}{running.date !== today && ` on ${fmtDay(running.date, false)}`}{running.notes && ` · ${running.notes}`}</>
+                : paused && pausedAt
+                ? <>Paused at {fmtClock(pausedAt)}{paused.date !== today && ` on ${fmtDay(paused.date, false)}`} · break {fmtDuration((now.getTime() - pausedAt.getTime()) / 60_000)} (not logged){paused.notes && ` · ${paused.notes}`}</>
                 : lastEnded ? `Last entry ended at ${fmtClock(lastEnded.end!)}` : 'Tap Start when you begin.'}
             </div>
           </div>
@@ -97,9 +106,16 @@ export function Today({ entries, settings, now, running, needDetails, readOnly, 
           {readOnly ? null : running ? (
             <>
               <button className="primary" onClick={onNext} title="End this entry now and start a new one">Next</button>
-              {resumeTarget && <ResumeButton entry={resumeTarget} label="Back to" onResume={onResume} />}
+              <button className="ghost" onClick={onPause} title="End this entry now and continue it later; the break isn't logged">Pause</button>
               <button className="ghost" onClick={onStop}>Stop</button>
               <button className="ghost" onClick={() => onEdit?.(running)}>Details</button>
+              {resumeTarget && <ResumeButton entry={resumeTarget} label="Back to" onResume={onResume} />}
+            </>
+          ) : paused ? (
+            <>
+              <button className="primary" onClick={() => onResume(paused)}
+                title="Start a new entry now with the same project, type and notes">▶ Continue</button>
+              <button className="ghost" onClick={onNext}>Start something new</button>
             </>
           ) : (
             <>
@@ -112,7 +128,10 @@ export function Today({ entries, settings, now, running, needDetails, readOnly, 
           {running
             ? <><strong>Next</strong> ends this entry at {fmtClock(now)} and starts a new one. Add project and notes whenever you have a moment.
                 {resumeTarget && <> <strong>Back to</strong> ends it and picks <em>{resumeTarget.project}</em> up again with the same details.</>}</>
-            : <><strong>Start now</strong> begins an untitled entry at {fmtClock(now)}. You can name it later.</>}
+            : paused
+            ? <><strong>Continue</strong> starts a new {paused.project ? <em>{paused.project}</em> : 'entry'} entry at {fmtClock(now)} with the same details. The break stays unlogged.</>
+            : <><strong>Start now</strong> begins an untitled entry at {fmtClock(now)}. You can name it later.
+                {resumeTarget && <> <strong>Resume</strong> picks <em>{resumeTarget.project}</em> back up with the same details.</>}</>}
         </p>}
       </section>
 
